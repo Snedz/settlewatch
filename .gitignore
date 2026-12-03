@@ -3,4 +3,8 @@ cache/
 lib/
 .env
 *.key
+*.pem
 broadcast/
+deployments/sim-local.json
+node_modules/
+video/*.mp4

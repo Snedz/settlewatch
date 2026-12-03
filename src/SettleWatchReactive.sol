@@ -1,63 +1,126 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity ^0.8.29;
 
-import 'reactive-lib/src/interfaces/IReactive.sol';
-import 'reactive-lib/src/abstract-base/AbstractReactive.sol';
+import { ISystemContract } from "@reactive/src/interfaces/ISystemContract.sol";
+import { IReactive } from "@reactive/src/interfaces/IReactive.sol";
+import { AbstractReactive } from "@reactive/src/base/AbstractReactive.sol";
 
 /// @title SettleWatchReactive
-/// @notice "Set it and forget it" two-leg settlement matcher. Watches ERC-20 Transfer logs on an origin chain:
-///   leg 1: payer -> escrow, leg 2: escrow -> payee. When both legs carry the same amount within `windowBlocks`
-///   it fires a callback marking the settlement matched; if leg 2 differs in amount it fires an exception callback
-///   (hold, never auto-release). No keeper, no cron: Reactive Network triggers the destination chain by itself.
-contract SettleWatchReactive is IReactive, AbstractReactive {
-    uint256 private constant TRANSFER_TOPIC0 = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef;
+/// @notice "Set it and forget it" two-leg settlement matcher for Reactive Omni (Lasna testnet / mainnet).
+///   It watches ERC-20 `Transfer` logs on an origin chain:
+///     leg 1: payer -> escrow (payer pinned, or any payer if address(0))      leg 2: escrow -> payee
+///   When both legs carry the same amount, in order, within `windowBlocks` origin blocks, it asks Reactive to call
+///   `SettlementRegistry.settlementMatched` on the destination chain. If anything is off (different amount, late,
+///   leg 2 before leg 1) it calls `settlementException` with a reason code instead: hold, never auto-release.
+///   No keeper, no cron, no server. One watcher tracks one settlement (first leg 1 and first leg 2 seen win).
+/// @dev `react()` never reverts: a reverting reactive transaction is still billed. Deployment order is forced by the
+///   registry's immutable callback sender: deploy this, then the registry, then `setDestination`, then `watch`.
+contract SettleWatchReactive is AbstractReactive {
+    uint256 private constant TRANSFER_TOPIC0 = uint256(keccak256("Transfer(address,address,uint256)"));
+    /// @dev Requests below 100,000 gas are ignored by the network; 1,000,000 is the documented default.
     uint64 private constant GAS_LIMIT = 1_000_000;
 
+    enum Reason { None, AmountMismatch, Late, OutOfOrder }
+
+    struct Leg { uint256 amount; uint256 blockNumber; uint256 txHash; bool seen; }
+
+    address public immutable owner;
     uint256 public immutable originChainId;
     uint256 public immutable destinationChainId;
     address public immutable token;
-    address public immutable callbackContract;
+    /// @notice Expected payer for leg 1; address(0) = accept any payer (open to dust-griefing, see README).
+    address public immutable payer;
     address public immutable escrow;
     address public immutable payee;
     uint256 public immutable windowBlocks;
 
-    struct Leg { uint256 amount; uint256 blockNumber; uint256 txHash; bool seen; }
+    address public destination; // SettlementRegistry on the destination chain (set once)
+    bool public watching;
     Leg public leg1;
     Leg public leg2;
     bool public resolved;
 
+    event LegObserved(uint8 indexed leg, uint256 amount, uint256 originBlock, uint256 originTx);
+    event Resolved(bool indexed matched, Reason reason, uint256 leg1Tx, uint256 leg2Tx, uint256 amount);
+
+    error NotOwner();
+    error ZeroAddress();
+    error AlreadySet();
+    error DestinationNotSet();
+
     constructor(
-        uint256 _originChainId, uint256 _destinationChainId, address _token, address _callback,
-        address _escrow, address _payee, uint256 _windowBlocks
+        uint256 originChainId_, uint256 destinationChainId_, address token_, address payer_,
+        address escrow_, address payee_, uint256 windowBlocks_
     ) payable {
-        originChainId = _originChainId; destinationChainId = _destinationChainId; token = _token;
-        callbackContract = _callback; escrow = _escrow; payee = _payee; windowBlocks = _windowBlocks;
-        if (!vm) {
-            // leg 1: any payer -> escrow
-            service.subscribe(_originChainId, _token, TRANSFER_TOPIC0, REACTIVE_IGNORE, uint256(uint160(_escrow)), REACTIVE_IGNORE);
-            // leg 2: escrow -> payee
-            service.subscribe(_originChainId, _token, TRANSFER_TOPIC0, uint256(uint160(_escrow)), uint256(uint160(_payee)), REACTIVE_IGNORE);
-        }
+        if (token_ == address(0) || escrow_ == address(0) || payee_ == address(0)) revert ZeroAddress();
+        owner = msg.sender;
+        originChainId = originChainId_; destinationChainId = destinationChainId_; token = token_; payer = payer_;
+        escrow = escrow_; payee = payee_; windowBlocks = windowBlocks_;
     }
 
-    function react(LogRecord calldata log) external vmOnly {
-        if (resolved || log.topic_0 != TRANSFER_TOPIC0 || log.chain_id != originChainId || log._contract != token) return;
-        uint256 amount = abi.decode(log.data, (uint256));
-        if (log.topic_2 == uint256(uint160(escrow)) && log.topic_1 != uint256(uint160(escrow))) {
-            leg1 = Leg(amount, log.block_number, log.tx_hash, true);
-        } else if (log.topic_1 == uint256(uint160(escrow)) && log.topic_2 == uint256(uint160(payee))) {
-            leg2 = Leg(amount, log.block_number, log.tx_hash, true);
+    /// @notice Set the destination registry. Owner only, once.
+    function setDestination(address registry_) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (registry_ == address(0)) revert ZeroAddress();
+        if (destination != address(0)) revert AlreadySet();
+        destination = registry_;
+    }
+
+    /// @notice Create the two log subscriptions. Owner only, once, after `setDestination`.
+    function watch() external {
+        if (msg.sender != owner) revert NotOwner();
+        if (destination == address(0)) revert DestinationNotSet();
+        if (watching) revert AlreadySet();
+        watching = true;
+        // leg 1: payer (or any payer) -> escrow  (topic2 == escrow)
+        SYSTEM.subscribe(originChainId, token, TRANSFER_TOPIC0, payer == address(0) ? REACTIVE_IGNORE : uint256(uint160(payer)), uint256(uint160(escrow)), REACTIVE_IGNORE);
+        // leg 2: escrow -> payee  (topic1 == escrow, topic2 == payee)
+        SYSTEM.subscribe(originChainId, token, TRANSFER_TOPIC0, uint256(uint160(escrow)), uint256(uint160(payee)), REACTIVE_IGNORE);
+    }
+
+    /// @inheritdoc IReactive
+    function react(LogRecord calldata log_) external override onlySystem {
+        if (resolved || destination == address(0)) return;
+        if (log_.chainId != originChainId || log_.contractAddress != token || log_.topic0 != TRANSFER_TOPIC0) return;
+        if (log_.opCode < 3 || log_.data.length < 32) return; // a Transfer has 3 topics + 32-byte amount
+        uint256 amount = abi.decode(log_.data, (uint256));
+
+        if (log_.topic2 == uint256(uint160(escrow)) && log_.topic1 != uint256(uint160(escrow))
+            && (payer == address(0) || log_.topic1 == uint256(uint160(payer)))) {
+            if (leg1.seen) return;
+            leg1 = Leg(amount, log_.blockNumber, log_.txHash, true);
+            emit LegObserved(1, amount, log_.blockNumber, log_.txHash);
+        } else if (log_.topic1 == uint256(uint160(escrow)) && log_.topic2 == uint256(uint160(payee))) {
+            if (leg2.seen) return;
+            leg2 = Leg(amount, log_.blockNumber, log_.txHash, true);
+            emit LegObserved(2, amount, log_.blockNumber, log_.txHash);
         } else {
             return;
         }
         if (!(leg1.seen && leg2.seen)) return;
+
         resolved = true;
-        bool inWindow = leg2.blockNumber >= leg1.blockNumber && leg2.blockNumber - leg1.blockNumber <= windowBlocks;
-        bool matched = leg1.amount == leg2.amount && inWindow;
-        bytes memory payload = abi.encodeWithSignature(
-            matched ? "settlementMatched(address,uint256,uint256,uint256)" : "settlementException(address,uint256,uint256,uint256)",
-            address(0), leg1.txHash, leg2.txHash, matched ? leg2.amount : leg2.amount
+        Reason reason = Reason.None;
+        if (leg2.blockNumber < leg1.blockNumber) reason = Reason.OutOfOrder;
+        else if (leg2.blockNumber - leg1.blockNumber > windowBlocks) reason = Reason.Late;
+        else if (leg1.amount != leg2.amount) reason = Reason.AmountMismatch;
+        bool matched = reason == Reason.None;
+
+        // The first argument is the address(0) placeholder: the callback proxy overwrites it with this
+        // contract's address, which is how the registry authenticates the sender.
+        bytes memory payload = matched
+            ? abi.encodeWithSignature("settlementMatched(address,uint256,uint256,uint256)", address(0), leg1.txHash, leg2.txHash, leg2.amount)
+            : abi.encodeWithSignature("settlementException(address,uint256,uint256,uint256,uint8)", address(0), leg1.txHash, leg2.txHash, leg2.amount, uint8(reason));
+        emit Resolved(matched, reason, leg1.txHash, leg2.txHash, leg2.amount);
+        SYSTEM.requestCallbackV_1_0(
+            ISystemContract.CallbackConfiguration_V_1_0({
+                chainId: destinationChainId, recipient: destination, gasLimit: GAS_LIMIT, payload: payload
+            })
         );
-        emit Callback(destinationChainId, callbackContract, GAS_LIMIT, payload);
+    }
+
+    /// @notice Settle any debt to the system contract from this contract's balance (billed per reactive tx).
+    function coverDebt() external {
+        _coverDebt();
     }
 }

@@ -1,0 +1,2 @@
+# PROGRESS
+- 2026-12-03 6:08 PM ET: SPEC_LOCK.md written.
