@@ -31,7 +31,7 @@ else
 fi
 
 TMP="" ; AUTH=()
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }; trap cleanup EXIT
+cleanup() { if [ -n "$TMP" ]; then rm -rf "$TMP"; fi; return 0; }; trap cleanup EXIT
 setup_auth() {
   if [ "$MODE" = sim ]; then
     FROM="$(cast rpc --rpc-url "$ORIGIN_RPC" eth_accounts | jq -r '.[0]')"; AUTH=(--unlocked --from "$FROM"); return
@@ -78,7 +78,7 @@ deploy() {
   preflight; mkdir -p deployments
   forge build >/dev/null
   [ "$MODE" = sim ] && sim_prepare
-  local PAYEE_ADDR="${PAYEE:-$FROM}" PAYER_ADDR="${PAYER:-$FROM}" j   # PAYER=0x0000000000000000000000000000000000000000 => any payer
+  local PAYEE_ADDR="${PAYEE:-0x000000000000000000000000000000000000bEEF}" PAYER_ADDR="${PAYER:-$FROM}" j   # PAYER=0x0000000000000000000000000000000000000000 => any payer
   echo "1/7 DemoToken (origin)";  j="$(create "$ORIGIN_RPC" src/demo/DemoToken.sol:DemoToken)";   jset token "$(jq -r .deployedTo <<<"$j")"; jset token_tx "$(jq -r .transactionHash <<<"$j")"
   echo "2/7 DemoEscrow (origin)"; j="$(create "$ORIGIN_RPC" src/demo/DemoEscrow.sol:DemoEscrow)"; jset escrow "$(jq -r .deployedTo <<<"$j")"; jset escrow_tx "$(jq -r .transactionHash <<<"$j")"
   jset payee "$PAYEE_ADDR"; jset payer "$PAYER_ADDR"
@@ -104,7 +104,8 @@ demo() {
   [ "$MODE" = sim ] && python3 script/sim_relay.py "$ORIGIN_RPC" "$(jget reactive)" "$token" "$reg" "$PROXY" "$ORIGIN_CHAIN_ID"
   echo "waiting for the callback on the destination chain..."
   local t0; t0="$(date +%s)"
-  for _ in $(seq 1 120); do
+  local deadline=$(( t0 + ${CALLBACK_TIMEOUT_SECONDS:-900} ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     st="$(cast call --rpc-url "$ORIGIN_RPC" "$reg" 'state()(uint8)')"
     if [ "$st" != 0 ]; then
       local ev; ev="$(cast logs --json --rpc-url "$ORIGIN_RPC" --from-block "$(jget leg1_block)" --address "$reg" 2>/dev/null | jq -c '.[0]')"
@@ -112,7 +113,7 @@ demo() {
       jset loop_seconds_leg2_to_callback_observed "$(( $(date +%s) - t0 ))"
       echo "registry state=$st (1=Matched 2=Exception) callback tx: $(jget callback_tx)"; return
     fi; sleep 5
-  done; echo "no callback within 10 min: check reactive balance (coverDebt) and subscriptions" >&2; exit 5
+  done; echo "no callback within ${CALLBACK_TIMEOUT_SECONDS:-900}s: check reactive balance (coverDebt), subscriptions, or call resend() on the reactive contract" >&2; exit 5
 }
 case "$CMD" in
   preflight) preflight ;; fund-lasna) fund_lasna ;; deploy) fund_lasna; deploy ;; demo) demo ;;

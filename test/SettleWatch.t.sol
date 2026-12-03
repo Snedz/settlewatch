@@ -109,6 +109,32 @@ contract SettleWatchTest is Test {
         assertEq(sys.callbackCount(), 1);
     }
 
+    function test_constructorRejectsEscrowEqualsPayee() public {
+        vm.expectRevert(SettleWatchReactive.EscrowIsPayee.selector);
+        new SettleWatchReactive(ORIGIN, ORIGIN, TOKEN, PAYER, ESC, ESC, 50);
+    }
+    function test_constructorRejectsPayerEqualsPayee() public {
+        vm.expectRevert(SettleWatchReactive.EscrowIsPayee.selector);
+        new SettleWatchReactive(ORIGIN, ORIGIN, TOKEN, PAYEE, ESC, PAYEE, 50);
+    }
+    function test_payeeAsPayerIsNotLeg1() public {
+        SettleWatchReactive open = new SettleWatchReactive(ORIGIN, ORIGIN, TOKEN, address(0), ESC, PAYEE, 50);
+        open.setDestination(address(reg)); open.watch();
+        vm.prank(SYSTEM); open.react(_log(PAYEE, ESC, 5, 1, 1));   // a refund-shaped transfer must not count as leg 1
+        (, , , bool seen) = open.leg1(); assertFalse(seen);
+    }
+    function test_resendOwnerOnlyAfterResolved() public {
+        vm.expectRevert(SettleWatchReactive.NotResolved.selector); r.resend();
+        _react(_log(PAYER, ESC, 100e6, 10, 1)); _react(_log(ESC, PAYEE, 100e6, 11, 2));
+        assertEq(sys.callbackCount(), 1);
+        vm.prank(address(0xBAD)); vm.expectRevert(SettleWatchReactive.NotOwner.selector); r.resend();
+        r.resend(); assertEq(sys.callbackCount(), 2); assertEq(_sel(), SettlementRegistry.settlementMatched.selector);
+    }
+    function test_logWithoutOpCodeStillWorks() public {   // we do not depend on LogRecord.opCode semantics
+        IReactive.LogRecord memory l = _log(PAYER, ESC, 5, 1, 1); l.opCode = 0; _react(l);
+        (bool seen,) = _leg1Seen(); assertTrue(seen);
+    }
+
     // ---- robustness: never revert, ignore noise ----
     function test_irrelevantLogsIgnored() public {
         _react(_log(PAYER, address(0x1234), 5, 1, 9)); _react(_log(address(0x77), PAYEE, 5, 1, 9));
@@ -119,7 +145,6 @@ contract SettleWatchTest is Test {
         IReactive.LogRecord memory l = _log(PAYER, ESC, 5, 1, 9);
         l.chainId = 1; _react(l); l.chainId = ORIGIN; l.contractAddress = address(0x1); _react(l);
         l.contractAddress = TOKEN; l.topic0 = 7; _react(l); l.topic0 = T0; l.data = hex"01"; _react(l);
-        l.data = abi.encode(uint256(5)); l.opCode = 2; _react(l);
         (bool seen,) = _leg1Seen(); assertFalse(seen);
     }
     function _leg1Seen() internal view returns (bool, uint256) { (uint256 a, , , bool s) = r.leg1(); return (s, a); }

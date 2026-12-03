@@ -39,6 +39,7 @@ contract SettleWatchReactive is AbstractReactive {
     Leg public leg1;
     Leg public leg2;
     bool public resolved;
+    Reason public verdictReason;
 
     event LegObserved(uint8 indexed leg, uint256 amount, uint256 originBlock, uint256 originTx);
     event Resolved(bool indexed matched, Reason reason, uint256 leg1Tx, uint256 leg2Tx, uint256 amount);
@@ -47,12 +48,15 @@ contract SettleWatchReactive is AbstractReactive {
     error ZeroAddress();
     error AlreadySet();
     error DestinationNotSet();
+    error EscrowIsPayee(); // also used for payer == payee
+    error NotResolved();
 
     constructor(
         uint256 originChainId_, uint256 destinationChainId_, address token_, address payer_,
         address escrow_, address payee_, uint256 windowBlocks_
     ) payable {
         if (token_ == address(0) || escrow_ == address(0) || payee_ == address(0)) revert ZeroAddress();
+        if (escrow_ == payee_ || payer_ == payee_) revert EscrowIsPayee(); // payer == payee could never form leg 1
         owner = msg.sender;
         originChainId = originChainId_; destinationChainId = destinationChainId_; token = token_; payer = payer_;
         escrow = escrow_; payee = payee_; windowBlocks = windowBlocks_;
@@ -82,10 +86,10 @@ contract SettleWatchReactive is AbstractReactive {
     function react(LogRecord calldata log_) external override onlySystem {
         if (resolved || destination == address(0)) return;
         if (log_.chainId != originChainId || log_.contractAddress != token || log_.topic0 != TRANSFER_TOPIC0) return;
-        if (log_.opCode < 3 || log_.data.length < 32) return; // a Transfer has 3 topics + 32-byte amount
+        if (log_.data.length < 32) return; // an ERC-20 Transfer carries a 32-byte amount (ERC-721 has empty data: ignored)
         uint256 amount = abi.decode(log_.data, (uint256));
 
-        if (log_.topic2 == uint256(uint160(escrow)) && log_.topic1 != uint256(uint160(escrow))
+        if (log_.topic2 == uint256(uint160(escrow)) && log_.topic1 != uint256(uint160(escrow)) && log_.topic1 != uint256(uint160(payee))
             && (payer == address(0) || log_.topic1 == uint256(uint160(payer)))) {
             if (leg1.seen) return;
             leg1 = Leg(amount, log_.blockNumber, log_.txHash, true);
@@ -104,14 +108,28 @@ contract SettleWatchReactive is AbstractReactive {
         if (leg2.blockNumber < leg1.blockNumber) reason = Reason.OutOfOrder;
         else if (leg2.blockNumber - leg1.blockNumber > windowBlocks) reason = Reason.Late;
         else if (leg1.amount != leg2.amount) reason = Reason.AmountMismatch;
+        verdictReason = reason;
         bool matched = reason == Reason.None;
 
+        emit Resolved(matched, reason, leg1.txHash, leg2.txHash, leg2.amount);
+        _requestVerdict();
+    }
+
+    /// @notice Re-request the verdict callback (owner only) if the destination callback was lost, e.g. the registry ran out of gas
+    ///   funds. The registry is one-shot, so a duplicate delivery is a harmless revert.
+    function resend() external {
+        if (msg.sender != owner) revert NotOwner();
+        if (!resolved) revert NotResolved();
+        _requestVerdict();
+    }
+
+    function _requestVerdict() internal {
+        Reason reason = verdictReason;
         // The first argument is the address(0) placeholder: the callback proxy overwrites it with this
         // contract's address, which is how the registry authenticates the sender.
-        bytes memory payload = matched
+        bytes memory payload = reason == Reason.None
             ? abi.encodeWithSignature("settlementMatched(address,uint256,uint256,uint256)", address(0), leg1.txHash, leg2.txHash, leg2.amount)
             : abi.encodeWithSignature("settlementException(address,uint256,uint256,uint256,uint8)", address(0), leg1.txHash, leg2.txHash, leg2.amount, uint8(reason));
-        emit Resolved(matched, reason, leg1.txHash, leg2.txHash, leg2.amount);
         SYSTEM.requestCallbackV_1_0(
             ISystemContract.CallbackConfiguration_V_1_0({
                 chainId: destinationChainId, recipient: destination, gasLimit: GAS_LIMIT, payload: payload

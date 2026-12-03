@@ -22,7 +22,7 @@ origin chain (Ethereum Sepolia)             Reactive Lasna                   des
 
 Built on [`reactive-lib-omni`](https://github.com/Reactive-Network/reactive-lib-omni) (commit `3ade0dc`) using `requestCallbackV_1_0`; patterns checked against the Reactive demos and other Omni entries.
 
-## Run the tests (19, includes a fuzz of the match rule)
+## Run the tests (24, includes a fuzz of the match rule)
 ```
 git clone https://github.com/Snedz/settlewatch && cd settlewatch
 ./script/setup-libs.sh      # forge-std + reactive-lib-omni (pinned)
