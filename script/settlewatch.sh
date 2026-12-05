@@ -44,8 +44,26 @@ setup_auth() {
   AUTH=(--keystore "$TMP/dep" --password-file "$TMP/pw")
   FROM="$(cast wallet address --keystore "$TMP/dep" --password-file "$TMP/pw")"
 }
-send()   { local rpc=$1; shift; cast send --json --rpc-url "$rpc" "${AUTH[@]}" "$@"; }
-create() { local rpc=$1; shift; forge create --json --broadcast --rpc-url "$rpc" "${AUTH[@]}" "$@"; }
+# Public RPCs sit behind load balancers: a node may not have seen our previous tx yet ("nonce too low",
+# "replacement transaction underpriced", "already known"). Wait until latest nonce == pending nonce, retry on those errors.
+nonce_settle() {
+  [ "$MODE" = live ] || return 0
+  local i; for i in $(seq 1 40); do
+    [ "$(cast nonce --rpc-url "$1" --block latest "$FROM")" = "$(cast nonce --rpc-url "$1" --block pending "$FROM")" ] && return 0; sleep 3
+  done; return 0
+}
+retry_tx() {   # retry_tx <rpc> <cmd...>
+  local rpc=$1 out rc i; shift
+  for i in 1 2 3 4 5 6; do
+    nonce_settle "$rpc"; sleep "${TX_GAP_SECONDS:-4}"
+    if out="$("$@" 2>/tmp/cxt/err.$$)"; then rm -f /tmp/cxt/err.$$; printf '%s\n' "$out"; return 0; fi
+    rc=$?
+    if grep -qiE "nonce too low|underpriced|already known|timed out|connection|502|503|429" /tmp/cxt/err.$$; then echo "retry $i: $(head -c 120 /tmp/cxt/err.$$)" >&2; sleep 8; continue; fi
+    cat /tmp/cxt/err.$$ >&2; rm -f /tmp/cxt/err.$$; return "$rc"
+  done; rm -f /tmp/cxt/err.$$; return 1
+}
+send()   { local rpc=$1; shift; retry_tx "$rpc" cast send --json --rpc-url "$rpc" "${AUTH[@]}" "$@"; }
+create() { local rpc=$1; shift; retry_tx "$rpc" forge create --json --broadcast --rpc-url "$rpc" "${AUTH[@]}" "$@"; }
 jset()   { local k=$1 v=$2; [ -f "$OUT" ] || echo '{}' > "$OUT"; jq --arg k "$k" --arg v "$v" '.[$k]=$v' "$OUT" > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"; }
 jget()   { jq -r --arg k "$1" '.[$k] // empty' "$OUT"; }
 
