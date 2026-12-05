@@ -52,3 +52,7 @@ The sim mocks the Reactive system contract and plays the relayer in `script/sim_
 * With `payer == address(0)` anyone can send dust to the escrow first and force an Exception. Pin the payer in real use.
 * `windowBlocks` is in origin blocks (Sepolia ~12s). On Base Sepolia (200ms blocks) use a much larger window.
 * Demo token has a public `mint`: testnet only.
+
+## Demo video (captions only, local simulation)
+
+`demo/settlewatch-demo-sim.mp4` (~1:47, under 3:00). Captions only, no voice or face. Every card is tagged as a local simulation (anvil + mocked Reactive system contract), not Lasna.
