@@ -23,7 +23,7 @@ FAUCET_ETH="${FAUCET_ETH:-0.02ether}"                                   # SepETH
 if [ "$MODE" = live ]; then
   ORIGIN_RPC="${ORIGIN_RPC:-https://ethereum-sepolia-rpc.publicnode.com}"
   REACTIVE_RPC="${REACTIVE_RPC:-https://lasna-rpc.rnk.dev/}"; REACTIVE_CHAIN_ID=5318007
-  OUT="deployments/lasna-sepolia.json"
+  OUT="${OUT_FILE:-deployments/lasna-sepolia.json}"
 else
   ORIGIN_RPC="${ORIGIN_RPC:-http://127.0.0.1:18545}"; REACTIVE_RPC="$ORIGIN_RPC"; REACTIVE_CHAIN_ID="$ORIGIN_CHAIN_ID"
   PROXY="${CALLBACK_PROXY:-0x00000000000000000000000000000000000000cB}"
