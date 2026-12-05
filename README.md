@@ -11,6 +11,27 @@
 You pay an escrow; later the escrow pays the payee. Someone has to check that the two amounts match, in the right
 order, in time, and record the verdict. SettleWatch does that with a Reactive contract instead of a bot or cron job.
 
+## The problem
+A payment is two steps: the payer funds an escrow, later the escrow pays the payee. Somebody has to confirm the two amounts agree, the legs happened in the right order and in time, then record the verdict. Today that is a keeper bot, a cron job or a person, and when it fails, money sits in limbo or a mismatch goes unnoticed.
+
+## Why Reactive is essential
+The watching and the deciding both run inside one Reactive contract that subscribes to the ERC-20 `Transfer` logs of both legs, so there is no indexer, no funded bot and no server. On Omni (~1s blocks, instant finality) the verdict lands within seconds of leg 2. The destination registry only accepts callbacks delivered by the Reactive callback proxy **and** sent by our reactive contract, so a verdict cannot be forged. Remove Reactive and you are back to running a bot.
+
+## Judge path (about 2 minutes, no keys, no funds)
+```
+git clone https://github.com/Snedz/settlewatch && cd settlewatch
+./script/setup-libs.sh && forge test                # 24 tests incl. a fuzz of the match rule
+anvil --port 18545 --chain-id 11155111 &
+MODE=sim ./script/settlewatch.sh all                # full loop: leg 1 -> leg 2 -> react() -> callback -> Matched/Exception
+```
+Or watch `demo/settlewatch-demo-sim.mp4` (captions only, ~1:47). The live Lasna run is the same script with `DEPLOYER_KEY_FILE` set (below); a funded testnet deploy is in progress and this README and the BUIDL will be updated with real addresses and tx hashes when it lands.
+
+## Against the judging criteria
+* **Execution:** local simulated loop today (honestly labelled); live Lasna deploy script ready and being run.
+* **Integration:** the reactive contract does the matching itself (two subscriptions, amount/order/window rule, `requestCallbackV_1_0`); it is the product, not a bolt-on.
+* **Usefulness:** payment and escrow verification without a keeper.
+* **Craft:** 24 tests with a fuzz test, `react()` never reverts, pinned library commit, one-command scripts, honest limits below.
+
 ```
 origin chain (Ethereum Sepolia)             Reactive Lasna                   destination (Ethereum Sepolia)
  leg 1  payer  -> escrow   Transfer log ─┐
