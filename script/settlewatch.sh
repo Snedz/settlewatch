@@ -18,8 +18,8 @@ WINDOW_BLOCKS="${WINDOW_BLOCKS:-50}"                                    # origin
 AMOUNT="${AMOUNT:-100000000}"                                           # 100 sUSD (6 decimals)
 LEG2_AMOUNT="${LEG2_AMOUNT:-$AMOUNT}"                                   # set differently to demo an exception
 REACTIVE_FUND="${REACTIVE_FUND:-0.2ether}"                              # lREACT sent into the reactive contract (pays per-reaction debt)
-REGISTRY_FUND="${REGISTRY_FUND:-0.02ether}"                             # SepETH sent into the registry (pays callback gas)
-FAUCET_ETH="${FAUCET_ETH:-0.05ether}"                                   # SepETH sent to the faucet => 5 lREACT
+REGISTRY_FUND="${REGISTRY_FUND:-0.005ether}"                             # SepETH sent into the registry (pays callback gas)
+FAUCET_ETH="${FAUCET_ETH:-0.02ether}"                                   # SepETH sent to the faucet => 2 lREACT
 if [ "$MODE" = live ]; then
   ORIGIN_RPC="${ORIGIN_RPC:-https://ethereum-sepolia-rpc.publicnode.com}"
   REACTIVE_RPC="${REACTIVE_RPC:-https://lasna-rpc.rnk.dev/}"; REACTIVE_CHAIN_ID=5318007
@@ -56,7 +56,7 @@ preflight() {
   local eth react; eth="$(cast balance --ether --rpc-url "$ORIGIN_RPC" "$FROM")"; react="$(cast balance --ether --rpc-url "$REACTIVE_RPC" "$FROM")"
   echo "deployer (public address): $FROM"; echo "origin balance: $eth ETH   reactive balance: $react REACT"
   if [ "$MODE" = live ]; then
-    python3 -c "import sys; sys.exit(0 if float('$eth')>=0.12 else 1)" || { echo "NEED >= 0.12 Sepolia ETH on $FROM (free faucet); stopping" >&2; exit 3; }
+    python3 -c "import sys; sys.exit(0 if float('$eth')>=float('${MIN_ETH:-0.04}') else 1)" || { echo "NEED >= ${MIN_ETH:-0.04} Sepolia ETH on $FROM (free faucet); stopping" >&2; exit 3; }
   fi
   mkdir -p deployments; jset deployer "$FROM"; jset mode "$MODE"
 }
