@@ -8,3 +8,4 @@ broadcast/
 deployments/sim-local.json
 node_modules/
 video/*.mp4
+FOUNDER_WALLET_STEPS.md

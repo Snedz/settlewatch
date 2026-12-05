@@ -1,5 +1,11 @@
 # SettleWatch
 
+> **Status: SIMULATED, NOT DEPLOYED.** This entry has **no live Reactive Lasna / Ethereum Sepolia deployment** and
+> **no on-chain transaction hashes**. Every address and hash in the demo video and in `deployments/sim-local.json` comes from
+> a local simulator (anvil + a mocked Reactive system contract + `script/sim_relay.py` playing the relayer). It proves the
+> contract wiring and the match rule, not the network. The live path is one command (below) once a funded testnet-only
+> deployer key exists; we did not have one before the deadline.
+
 **Set it and forget it: a two-leg settlement matcher on Reactive Omni.** Reactive Omni Buildathon entry, track *Set It and Forget It*. MIT.
 
 You pay an escrow; later the escrow pays the payee. Someone has to check that the two amounts match, in the right
